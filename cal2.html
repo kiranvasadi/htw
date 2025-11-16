@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Temple Calendar</title>
+<link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+<style>
+  body { background: #f8fafc; font-family: 'Inter', sans-serif; }
+  .month-row { background-color: white; text-align: center; padding: 10px 0; border-bottom: 3px solid #002b6f; }
+  .month-title-box { display: inline-block; background-color: #002b6f; color: white; padding: 6px 24px; border-radius: 8px; border: 2px solid #001a4d; font-weight: 800; font-size: 1.5rem; text-transform: uppercase; }
+  .calendar-header { background-color: #002b6f; color: white; text-align: center; padding: 6px; font-weight: bold; font-size: 0.9rem; }
+  .weekday-row { display: grid; grid-template-columns: repeat(7, 1fr); background-color: #e5e7eb; border: 1px solid #9ca3af; }
+  .weekday { text-align: center; font-weight: 700; padding: 6px 0; border-right: 1px solid #9ca3af; }
+  .weekday:last-child { border-right: none; }
+  .calendar { display: grid; grid-template-columns: repeat(7, 1fr); border: 1px solid #9ca3af; }
+  .day { border: 1px solid #9ca3af; min-height: 120px; padding: 6px; display: flex; flex-direction: column; justify-content: flex-start; position: relative; background: white; }
+  .day h4 { font-weight: 700; font-size: 0.9rem; margin-bottom: 2px; }
+  .event { border-radius: 6px; padding: 2px 4px; margin: 1px 0; text-align: center; }
+  .controls { background: white; border-radius: 10px; box-shadow: 0 0 8px rgba(0,0,0,0.1); padding: 10px; margin: 10px auto; text-align: center; max-width: 700px; }
+  .export-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.export-label {
+  font-weight: bold;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: nowrap; /* keeps everything on ONE line */
+}
+
+.month-label,
+.export-label {
+  font-weight: bold;
+}
+.controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 10px;
+}
+
+</style>
+</head>
+<body class="p-4">
+
+
+
+<div class="controls">
+  <button id="prevBtn" class="bg-blue-700 text-white px-3 py-1 rounded">Prev</button>
+  <button id="todayBtn" class="bg-green-700 text-white px-3 py-1 rounded mx-2">Today</button>
+  <button id="nextBtn" class="bg-blue-700 text-white px-3 py-1 rounded">Next</button>
+
+  <label for="monthSelect" class="font-semibold ml-4 mr-2">Select Month:</label>
+  <select id="monthSelect" class="border border-gray-400 rounded px-2 py-1"></select>
+
+  <span class="font-semibold">Export:</span>
+  <button id="exportPng" class="px-4 py-1 rounded bg-gray-600 text-white">PNG</button>
+  <button id="exportPdf" class="px-4 py-1 rounded bg-gray-600 text-white">PDF</button>
+</div>
+
+
+<div id="calendarContainer">
+	<div id="topDynamicHeader" class="text-center py-4 font-bold text-xl"></div>
+
+<div class="month-row">
+    <div class="month-title-box" id="monthTitle">Month</div>
+</div>
+
+<div class="max-w-6xl mx-auto">
+    <div class="weekday-row">
+      <div class="weekday">Sun</div>
+      <div class="weekday">Mon</div>
+      <div class="weekday">Tue</div>
+      <div class="weekday">Wed</div>
+      <div class="weekday">Thu</div>
+      <div class="weekday">Fri</div>
+      <div class="weekday">Sat</div>
+    </div>
+    <div id="calendar" class="calendar"></div>
+</div>
+</div>
+
+<script>
+const SHEET_ID = "1S3cvNfjGaHrsAYLXtDhEiQ4RFpD8rtkkhQu-V9ftgGo";
+
+let eventsCache = [];
+let headerSettings = [];
+let monthList = [];
+let currentIndex = 0;
+
+function convertGoogleDate(raw){
+    if(!raw) return null;
+    if(raw.f) return new Date(raw.f);
+    if(raw.v) return new Date(Math.round((raw.v-25569)*86400*1000));
+    return null;
+}
+
+async function exportPNGElement(el){
+  const canvas = await html2canvas(el, { scale: 2, useCORS: true });
+  return canvas.toDataURL("image/png");
+}
+
+async function exportPDFElement(el, fileName="calendar.pdf"){
+  const dataUrl = await exportPNGElement(el);
+  const img = new Image();
+  img.src = dataUrl;
+  await img.decode();
+  const { jsPDF } = window.jspdf;
+  const pdf = new jsPDF({
+    orientation: "landscape",
+    unit: "pt",
+    format: [img.width, img.height]
+  });
+  pdf.addImage(dataUrl, 'PNG', 0, 0, img.width, img.height);
+  pdf.save(fileName);
+}
+
+async function loadEvents(){
+    const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json&sheet=events`;
+    const res = await fetch(url);
+    const text = await res.text();
+    const json = JSON.parse(text.substring(47, text.length-2));
+
+    eventsCache = json.table.rows.map(r=>{
+        const c = r.c;
+        const d = convertGoogleDate(c[0]);
+        return {
+            date: d,
+            name: c[1]?.v || "",
+            time: c[2]?.v || "",
+            details: c[3]?.v || "",
+            color: c[4]?.v || "black",
+            size: Number(c[5]?.v || 12),
+            bold: (c[6]?.v||"").toString().toLowerCase()==="yes",
+            align: c[7]?.v || "left",
+            valign: c[8]?.v || "top",
+            image: c[9]?.v || ""
+        };
+    }).filter(e=>e.date instanceof Date && !isNaN(e.date));
+
+    monthList = [...new Set(eventsCache.map(e=> `${e.date.getFullYear()}-${e.date.getMonth()+1}`))];
+    currentIndex = 0;
+    populateMonthDropdown();
+    renderCalendar();
+}
+
+async function loadHeaderSettings(){
+    const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json&sheet=eventsettings`;
+    const res = await fetch(url);
+    const text = await res.text();
+    const json = JSON.parse(text.substring(47, text.length-2));
+
+    headerSettings = json.table.rows.map(r=>{
+        const c = r.c.map(x=>x?x.v:"");
+        return {
+            month: Number(c[0]),
+            year: Number(c[1]),
+            title: c[2],
+            subtitle: c[3],
+            color: c[4] || "black",
+            size: Number(c[5]) || 24,
+            bold: (c[6]||"").toLowerCase()==="yes",
+            align: c[7] || "center",
+            valign: c[8] || "top",
+            image: c[9] || ""
+        };
+    });
+}
+
+function populateMonthDropdown(){
+    const select=document.getElementById("monthSelect");
+    select.innerHTML="";
+    monthList.forEach((m,i)=>{
+        const [y,mm]=m.split("-");
+        const opt=document.createElement("option");
+        opt.value=i;
+        opt.textContent=`${monthName(mm)} ${y}`;
+        select.appendChild(opt);
+    });
+    select.value=currentIndex;
+    select.onchange=()=>{currentIndex=Number(select.value); renderCalendar();};
+}
+
+function monthName(n){ 
+  return ["January","February","March","April","May","June","July","August","September","October","November","December"][Number(n)-1]; 
+}
+
+function renderCalendar(){
+    if(monthList.length===0) return;
+
+    const [year,month]=monthList[currentIndex].split("-").map(Number);
+
+    document.getElementById("monthTitle").textContent=`${monthName(month)} ${year}`;
+
+    const hdr = headerSettings.find(h=>h.month===month && h.year===year);
+    if(hdr){
+        document.getElementById("topDynamicHeader").innerHTML = `
+        <div style="color:${hdr.color};font-size:${hdr.size}px;font-weight:${hdr.bold?700:400};text-align:${hdr.align};vertical-align:${hdr.valign};">
+            ${hdr.title}<br><span style="font-size:${hdr.size*0.8}px">${hdr.subtitle}</span>
+        </div>`;
+    }
+
+    const calendarDiv = document.getElementById("calendar");
+    calendarDiv.innerHTML = "";
+
+    const firstDay = new Date(year, month-1, 1).getDay();
+    const totalDays = new Date(year, month, 0).getDate();
+
+    for(let i=0; i<firstDay; i++){
+        const emptyCell = document.createElement("div");
+        emptyCell.className = "day";
+        calendarDiv.appendChild(emptyCell);
+    }
+
+    for(let d=1; d<=totalDays; d++){
+        const cell = document.createElement("div");
+        cell.className = "day";
+        cell.innerHTML = `<h4>${d}</h4>`;
+
+        // ----------------------------
+        // ⭐ WEEKEND HIGHLIGHT #FDE68A
+        // ----------------------------
+        const weekday = new Date(year, month-1, d).getDay();
+        if (weekday === 0 || weekday === 6) {
+            cell.style.backgroundColor = "#FDE68A";
+        }
+
+        const todaysEvents = eventsCache.filter(e =>
+            e.date.getFullYear() === year &&
+            e.date.getMonth()+1 === month &&
+            e.date.getDate() === d
+        );
+
+        todaysEvents.forEach(ev=>{
+            const el = document.createElement("div");
+            el.className = "event";
+            el.style.color = ev.color;
+            el.style.fontSize = ev.size+"px";
+            el.style.fontWeight = ev.bold?700:400;
+            el.style.textAlign = ev.align;
+            el.innerHTML = `${ev.name}<br>${ev.time}`;
+            cell.appendChild(el);
+        });
+
+        calendarDiv.appendChild(cell);
+    }
+}
+
+async function init(){
+    await loadHeaderSettings();
+    await loadEvents();
+}
+init();
+
+// ----- Buttons ------
+document.getElementById("prevBtn").addEventListener("click", () => {
+    if (currentIndex > 0) {
+        currentIndex--;
+        document.getElementById("monthSelect").value = currentIndex;
+        renderCalendar();
+    }
+});
+
+document.getElementById("nextBtn").addEventListener("click", () => {
+    if (currentIndex < monthList.length - 1) {
+        currentIndex++;
+        document.getElementById("monthSelect").value = currentIndex;
+        renderCalendar();
+    }
+});
+
+document.getElementById("todayBtn").addEventListener("click", () => {
+    const today = new Date();
+    const key = `${today.getFullYear()}-${today.getMonth()+1}`;
+    const idx = monthList.indexOf(key);
+    if (idx !== -1) {
+        currentIndex = idx;
+        document.getElementById("monthSelect").value = idx;
+        renderCalendar();
+    } else {
+        alert("Today's month is not available in the Google Sheet.");
+    }
+});
+
+document.getElementById("exportPng").addEventListener("click", async () => {
+    const el = document.getElementById("calendarContainer");
+    const dataUrl = await exportPNGElement(el);
+
+    const a = document.createElement("a");
+    a.href = dataUrl;
+    a.download = "calendar.png";
+    a.click();
+});
+
+document.getElementById("exportPdf").addEventListener("click", async () => {
+    const el = document.getElementById("calendarContainer");
+    await exportPDFElement(el, "calendar.pdf");
+});
+</script>
+</body>
+</html>
